@@ -5,7 +5,7 @@ import os.path
 
 categories = ["center_gale", "left_gale", "right_gale", "waft", "calm_mouth", "nose"]
 
-fig, axes = plt.subplots(nrows=len(categories), ncols=3, figsize=(5.5,8))
+fig, axes = plt.subplots(nrows=len(categories), ncols=3, figsize=(9,13))
 
 # Disable the coordinate display
 for cidx, c in enumerate(categories):

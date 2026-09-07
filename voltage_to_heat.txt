@@ -1,0 +1,49 @@
+Average breath temperature: 31-35.5 C
+
+Thermal wire heat for different voltages (as measured with thermal camera) w/no fan
+
+12V - 47 C (much too hot, gives a burst over 50 when fan activated)
+6V - 40 C (still too hot, gives a burst over 46 when fan activated)
+4.59V - 29 C (burst to 32 or 33 when fan activated) <- probably the best (this was measured with multimeter)
+3V - 29 C
+
+Heat voltage/temp w/fan @ min voltage (3.75V):
+5V - 26.6C
+6V - 27C
+7V - 28C
+8V - 29.5C
+9V - 32C (best)
+
+Heat voltage/temp w/fan @ 5V
+9V - 31C
+
+Heat voltage/temp w/fan @ 7V
+9V - 29C
+
+Heat voltage/temp w/fan @ 9V
+9V - 27.5C
+
+Heat voltage/temp w/fan @ 11V
+9V - 25C
+
+Heat voltage/temp w/fan @ 12V
+9V - 25C
+
+Heat voltage/temp w/fan @ max
+9V - 24.5C
+
+Voltage vs. speed
+
+3.75V (minimum) - 1.2 m/s
+4.5V - 1.65 m/s
+5V - 1.9 m/s
+6V - 2.25 m/s
+7V - 2.5 m/s
+8V - 2.7 m/s
+9V - 3.05 m/s
+10V - 3.3 m/s
+11V - 3.5 m/s
+12V - 3.8 m/s
+12.6V (max) - 4.0 m/s 
+
+

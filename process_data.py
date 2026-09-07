@@ -9,10 +9,11 @@ import math
 
 
 
-#folder = "data/data_final/"
-folder = "./"
+folder = "data/data_final/"
+#folder = "./"
 #files = ["center_gale1", "center_gale1", "center_gale3", "center_gale4", "left_gale1", "right_gale1", "left_gale2", "right_gale2","left_gale3", "right_gale3"]#, "directional_gale1", "directional_gale2"]
-files = ["baseline"]
+#files = ["baseline"]
+files = ["waft1"]
 start_delays = {"gale":np.array([]), "waft":np.array([]), "calm_mouth":np.array([]), "nose":np.array([])}
 end_delays = {"gale":np.array([]), "waft":np.array([]), "calm_mouth":np.array([]), "nose":np.array([])}
 
@@ -27,7 +28,7 @@ plot_delay = False
 if plot_delay:
     plt.rcParams.update({'font.size': 24})
 plot_breathing = True
-show_video = False
+show_video = True
 
 gale_left_accurate = 0
 gale_left_false = 0
@@ -301,7 +302,7 @@ for fidx, f in enumerate(files):
             if midrange > EXHALE_START_THRESHOLD:
                 exhaling = True
                 exhale_starts.append(i)
-
+                
         if exhaling:
 
             # Check for the start of an exhale

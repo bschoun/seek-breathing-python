@@ -36,8 +36,8 @@ def on_frame(camera, camera_frame, _user_data):
     """
     # Get the frame
     frame = camera_frame.thermography_float
-    global exhale 
-    
+    global exhale
+
     # Write to the user data
     _user_data[0].append(frame.data.copy())
     _user_data[1].append(time.time())
@@ -65,7 +65,7 @@ def on_event(camera, event_type, event_status, _user_data):
     if event_type == SeekCameraManagerEvent.CONNECT:
         # Start streaming data and provide a custom callback to be called
         # every time a new frame is received.
-        
+
         #Set up manual triggering
         #camera.shutter_mode(SeekCameraShutterMode.AUTO)
         #camera.shutter_trigger()
@@ -105,7 +105,7 @@ def main():
         start = time.time()
         end = start
         s = 0
-        
+
         print("INHALE")
 
         while (end - start < recording_seconds):
@@ -133,7 +133,7 @@ def main():
         t = np.array(timestamps)
         e = np.array(exhaling)
         np.savez("frames.npz", frames=f, timestamps=t, exhaling=e)
-    
+
 
 if __name__ == "__main__":
 

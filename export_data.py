@@ -18,6 +18,8 @@ none_count = 0
 
 confidence_level = 0.25
 
+HISTORY_SECONDS = 1
+
 def get_files_in_directory(directory_path):
     """
     Lists all files directly within a given directory (non-recursive).
@@ -153,13 +155,20 @@ for f in files:
         else:
             diff = img-avg
             diff_m = diff[np.where(mask_rect==255)]
+            
             scaled_diff = scale_image(diff, -3, 5)
             scaled_diff[np.where(mask_rect==0)] = 0
+
+            avg_m = avg[np.where(mask_rect==255)]
+            scaled_avg = scale_image(avg, np.min(img_m), np.max(img_m))
+            scaled_avg[np.where(mask_rect==0)] = 0
 
             scaled_diff_square = np.zeros((IMAGE_SIZE[0], IMAGE_SIZE[0]), dtype=np.uint8)
             scaled_diff_square[y_offset:IMAGE_SIZE[1]+y_offset, :] = scaled_diff
             
             midrange_d_val = (np.max(diff_m) + np.min(diff_m))/2.0
+
+            
                 
             # Deterine exhaling or not exhaling
             if not exhaling and midrange_d_val > 0.5:
@@ -167,10 +176,16 @@ for f in files:
             elif exhaling and midrange_d_val <= 0.0:
                 exhaling = False
 
-            avg = cv2.accumulateWeighted(img, avg, 0.01)
+            #avg = cv2.accumulateWeighted(img, avg, 0.01)
+            avg = cv2.accumulateWeighted(img, avg, 1/(HISTORY_SECONDS*27))
+
+            scaled_avg = scale_image(avg, 0, 10)
         
             if exhaling and exhaling_data[i] == True:
                 if "gale" in f:
+                    #cv2.imwrite(export_folder + "gale/" + "orig" + str(gale_count) + ".jpg", scaled_img)
+                    #cv2.imwrite(export_folder + "gale/" + "avg" + str(gale_count) + ".jpg", scaled_avg)
+                    #cv2.imwrite(export_folder + "gale/" + "diff" + str(gale_count) + ".jpg", scaled_diff)
                     cv2.imwrite(export_folder + "gale/" + str(gale_count) + ".jpg", scaled_img_square)
                     gale_count += 1
                 elif "waft" in f:
