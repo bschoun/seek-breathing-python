@@ -3,10 +3,7 @@ import os.path
 import numpy as np
 import argparse
 from enum import Enum
-from scipy.stats import linregress
 import math
-import joblib
-import onnxruntime as rt
 
 class SegmentedThreshold():
     def __init__(self, image, parent=None):
@@ -103,30 +100,15 @@ class MatFeatures():
             self.lower = 0
             self.iqr_max_diff = 0
             self.iqr_min_diff = 0
-            #self.increasing_area = 0
-            #self.decreasing_area = 0
-            #self.increasing_mean_temp = 0
-            #self.decreasing_mean_temp = 0
             self.q1 = 0
             self.q3 = 0
             return
         data_m = data[np.where(mask==255)]
         self.min = np.min(data_m)
-        # Active pixels threshold (1.0 degree above baseline/ambient)
-        #self.increasing_area = np.count_nonzero(data_m > 1.0)/self.non_zero
-        #self.decreasing_area = np.count_nonzero(data_m < -0.5)/self.non_zero
-        #if self.increasing_area == 0:
-        #    self.increasing_mean_temp = 0
-        #else:
-        #    self.increasing_mean_temp = np.mean(data_m[data_m > 1.0])
-        #if self.decreasing_area == 0:
-        #    self.decreasing_mean_temp = 0
-        #else:
-        #    self.decreasing_mean_temp = np.mean(data_m[data_m < -0.5])
         self.max = np.max(data_m)
         self.std = np.std(data_m)
         self.range = abs(self.max - self.min)
-        self.midrange = (self.max + self.min)#/2.0
+        self.midrange = (self.max + self.min)/2.0
         self.mean = np.mean(data_m)
         self.q1, self.median, self.q3 = np.percentile(data_m, [25, 50, 75])
         self.iqr = self.q3 - self.q1
@@ -145,10 +127,6 @@ class MatFeatures():
         results[self.name+'_midrange'] = self.midrange
         results[self.name+'_mean'] = self.mean
         results[self.name+'_non_zero'] = self.non_zero
-        #results[self.name+'_increasing_area'] = self.increasing_area
-        #results[self.name+'_decreasing_area'] = self.decreasing_area
-        #results[self.name+'_increasing_mean_temp'] = self.increasing_mean_temp
-        #results[self.name+'_decreasing_mean_temp'] = self.decreasing_mean_temp
         results[self.name+'_iqr'] = self.iqr
         results[self.name+'_median'] = self.median
         results[self.name+'_upper'] = self.upper
@@ -162,7 +140,7 @@ class BreathingState():
     """
     Keeps track of the breathing state of the individual.
     """
-    EXHALE_MIN_TIME = 1.0               # Exhales should be this many seconds or longer
+    EXHALE_MIN_TIME = 0.5               # Exhales should be this many seconds or longer
     EXHALE_TIMEOUT = 7                  # Exhales time out after this many seconds
     __exhaling = False                  # Whether user is exhaling
     __exhale_type = ExhaleType.NONE     # Type of exhale
@@ -172,9 +150,8 @@ class BreathingState():
     __exhale_end_time = 0               # Most recent exhale end
 
     def __init__(self):
-        self.peak_temp = 0
-        self.peak_area = 0
-    
+        pass
+
     @property
     def exhaling(self):
         return self.__exhaling
@@ -190,6 +167,10 @@ class BreathingState():
     @property
     def start_time(self):
         return self.__exhale_start_time
+
+    @property
+    def end_time(self):
+        return self.__exhale_end_time
     
     @property
     def respiratory_rate(self):
@@ -209,8 +190,6 @@ class BreathingState():
             # Calculate and save the respiratory rate in breaths/min
             self.__respiratory_rate = 60/seconds
         self.__exhale_start_time = timestamp
-        self.peak_area = 0
-        self.peak_temp = 0
 
     def set_direction(self, direction):
         self.__direction = direction
@@ -223,7 +202,8 @@ class BreathingState():
         if not self.__exhaling:
             print("Not exhaling, can't end")
             return
-        
+
+        # TODO: revisit this calculation later
         if self.__exhale_end_time is not None:
             # Get the elapsed time
             seconds = timestamp - self.__exhale_end_time
@@ -269,36 +249,24 @@ class TTMI:
     EXHALE_START_THRESHOLD = 2.0#1.5 # All exhale events (gale/waft) should trigger this
 
     # Ending threshold should change based on the max value maybe? But generally this is the breakdown
-    THRESHOLDS = {ExhaleType.NONE: -0.125, ExhaleType.GALE: -0.25, ExhaleType.WAFT: -0.5}
-    EXHALE_END_THRESHOLD = -.25#THRESHOLDS[ExhaleType.NONE]
-    WARMUP = 3.0
-    GALE_THRESHOLD = -0.25
-    WAFT_THRESHOLD = 2.0
-    GALE_LEFT_X = 130
-    GALE_RIGHT_X = 190
-    RADIUS = 130 #140
+    WARMUP = 2.0
+    RADIUS = 130
     IMAGE_SIZE = (320, 240)
     Y_OFFSET = int((IMAGE_SIZE[0] - IMAGE_SIZE[1])/2)
-    HISTORY_SECONDS = 0.5
-    LONG_HISTORY_SECONDS = 10
-    #MIN_ID_DELAY = 0.1
-    MAX_ID_DELAY = 0.5# The maximum amount of time from the start of an exhale that an identification can take place
+    HISTORY_SECONDS = 1.0#0.5 # Changed from 0.5
+    #LONG_HISTORY_SECONDS = 2.0
+    #MAX_ID_DELAY = 0.5# The maximum amount of time from the start of an exhale that an identification can take place
     FPS = 27
-    #WARMUP = 2 # Number of seconds to warm up before beginning detection
+    INCREASE_MASK_THRESH = 0.5
 
-    def __init__(self, classify=True):
+    def __init__(self):#, classify=True):
         self._subscribers = {}
         self.orig = None
-        self.classify = classify
+        #self.classify = classify
 
         # Generated mask
         self.mask = np.zeros((self.IMAGE_SIZE[1], self.IMAGE_SIZE[0]), dtype=np.uint8)
         cv2.circle(self.mask, (int(self.IMAGE_SIZE[0]/2), int(self.IMAGE_SIZE[1]/2)), self.RADIUS, 255, thickness=-1)
-        self.valid_pixels = cv2.countNonZero(self.mask)
-
-        # Mask used when calculating magnitude
-        self.mag_mask = np.zeros((self.IMAGE_SIZE[1], self.IMAGE_SIZE[0]), dtype=np.uint8)
-        cv2.circle(self.mag_mask, (int(self.IMAGE_SIZE[0]/2), int(self.IMAGE_SIZE[1]/2)), int(self.RADIUS*0.9), 255, thickness=-1)
 
         self.state = BreathingState()
 
@@ -306,57 +274,60 @@ class TTMI:
 
         # Images
         self.data = None
-        self.diff = None
-        self.diff2 = None
-        self.long_moving_average = None
-        self.moving_average = None
-        self.prev_event_avg = None
-        self.diff_event = None
+        self.diff_exhale = None
 
         # Masked data
         self.data_m = None
         self.diff_m = None
-        self.diff_event_m = None
         
         self._initialized = False
         self.current_timestamp = 0
         
         self.alpha = 1/(self.HISTORY_SECONDS*self.FPS)
-        self.long_alpha = 1/(self.LONG_HISTORY_SECONDS*self.FPS)
+        #self.long_alpha = 1/(self.LONG_HISTORY_SECONDS*self.FPS)
         self.mask_pixels = cv2.countNonZero(self.mask)
-
 
         # Mask of increasing pixels
         self.increase_mask_e = np.zeros_like(self.mask)
+        self.decrease_mask_e = np.zeros_like(self.mask)
         self.increase_mask = np.zeros_like(self.mask)
         self.decrease_mask = np.zeros_like(self.mask)
         self.max_increase_e = 0
-        self.classified = False
-
-        # Initialize runtime session
-        self.session = rt.InferenceSession("exhale_classification.onnx", providers=["CPUExecutionProvider"])
-
-        # Fetch input/output layer tracking names
-        self.input_name = self.session.get_inputs()[0].name
-        self.label_name = self.session.get_outputs()[0].name
-        self.prob_name = self.session.get_outputs()[1].name
-
-
-        # Load the model back at a later time
-        self.exhale_classification_model = joblib.load('exhale_classification.joblib')
-        #self.exhale_event_model = joblib.load('exhale_event.joblib')
-
-        self.gesture_detected = False
 
         #self.kernel = np.ones((15, 15), np.uint8)
         self.kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15,15))
 
-        self.max_thresh_index = 0
+        #self.segmented_thresholds = []
+        self.gale_count = 0
+
+        # Create the MOG2 object. DetectShadows=False is highly recommended for thermal data
+        # TODO: Trying a lower threshold of 0.1. Was 0.2
+        self.subtractor_exhale = cv2.createBackgroundSubtractorMOG2(history=self.FPS, varThreshold=0.1, detectShadows=False) 
+        self.subtractor_moving = cv2.createBackgroundSubtractorMOG2(history=self.FPS, varThreshold=0.1, detectShadows=False) 
+
+        #self.fg_mask = None
+        #self.fg_mask_event = None
+        self.speed = 0
+
+        #self.exhale_increase_mask = np.zeros_like(self.mask)
+        #self.exhale_decrease_mask = np.zeros_like(self.mask)
+        self.max_upper = 0
         self.max_area = 0
+        self.max_max = 0
+        self.max_std = 0
+        self.ambient = 0
+        self.count = 0
+        self.max = 0
 
-        self.segmented_thresholds = []
+        self.prev_median = 0
+        self.prev_area = 0
+        self.diff_exhale_foreground_features = None
+        self.diff_exhale_background_features = None
 
-        self.possible_gesture = ExhaleType.NONE
+        self.prev_timestamp = 0
+
+        self.predictions = []
+        self.hu_moments_log = np.zeros((7,1), dtype=np.float32)
         
 
     def subscribe(self, event_name, callback):
@@ -392,6 +363,22 @@ class TTMI:
             for callback in self._subscribers[event_name]:
                 callback(*args, **kwargs)
 
+    def calculate_cooling_time(self, T_initial, T_ambient, k, tolerance=0.1):
+        """
+        Calculates time to reach within a fraction (tolerance) of ambient equilibrium.
+        T_initial: Starting temperature
+        T_ambient: Surrounding environment temperature
+        k: Cooling constant (1/time unit)
+        tolerance: Fraction of initial difference remaining (e.g., 0.01 for 1%)
+        """
+        # Target temperature close to equilibrium (e.g., 99% of the way there)
+        T_target = T_ambient + 0.01 * (T_initial - T_ambient)
+
+        # Calculate time using rearranged T(t) = Ta + (T0 - Ta) * exp(-t / tau)
+        return -k * np.log((T_target - T_ambient) / (T_initial - T_ambient))
+
+        #print(f"Time to reach equilibrium: {t_return:.2f} seconds")
+
     def mask_data(self, data):
         """
         Masks the data.
@@ -404,41 +391,11 @@ class TTMI:
 
         return result
 
-    def normalize_data(self, data):
-        """
-        Normalizes the data by subtracting the minimum thermal value.
-
-        Args:
-            data (np.array): Thermal data
-        """
-        # Subtract the min value of the non-masked pixels in the image
-        result = data - np.min(data[np.where(self.mask==255)])
-        result[result<0] = 0
-
-        return result
-
     def reset(self):
         """ Resets breathing state. """
         self.state.reset()
         self.classified = False
         self.gesture_detected = False
-        #self._reset_event_features()
-        #self._reset_diff_features()
-        #self._reset_data_features()
-
-
-    '''def _reset_event_features(self):
-        #for k in self.diff_features_exhale.keys():
-        #    self.diff_features_exhale[k] = 0
-        self.diff_features_exhale = self.__diff_features_default.copy()
-
-    def _reset_diff_features(self):
-        for k in self.diff_features.keys():
-            self.diff_features[k] = 0
-
-    def _reset_data_features(self):
-        for k in self.data_features.keys():
-            self.data_features[k] = 0'''
 
     def thresh(self, image, temp, kernel):
         _, thresh = cv2.threshold(image, temp, 255, cv2.THRESH_BINARY)
@@ -447,7 +404,6 @@ class TTMI:
         thresh = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel, iterations=2)
         return thresh.astype(np.uint8)
 
-    
     def is_subset(self, mask1, mask2):
         """
         Returns true if mask1 is a subset of mask2.
@@ -458,8 +414,6 @@ class TTMI:
         # If the count of non-zero pixels in the overlap is 0, mask1 is a subset
         is_subset = cv2.countNonZero(overlap) == 0
         return is_subset
-
-
 
     def get_center(self, thresh):
         white_pixels = np.argwhere(thresh == 255)
@@ -483,8 +437,6 @@ class TTMI:
             data (np.array): Thermal data
             data (np.array): Timestamp of the data
         """
-
-        features = []
        
         self.current_timestamp = timestamp
 
@@ -496,230 +448,251 @@ class TTMI:
         data = cv2.medianBlur(data, 5)
 
         self.orig = data
+
+
         self.orig_m = self.orig[self.mask == 255]
 
         # Mask the data to remove any background thermal data
         self.masked_orig = self.mask_data(data)
 
-        # Normalize the data to remove artifacts from NUCs
-        self.data = self.normalize_data(self.masked_orig)
+        # Get the ambient temperature from the frame (min of the non-masked area)
+        self.ambient = np.min(self.masked_orig[np.where(self.mask==255)])
+
+        # Subtract the min value of the non-masked pixels in the image
+        self.data = self.masked_orig - self.ambient
+
+        # Return the masked area to 0
+        self.data[self.data<0] = 0
 
         # Get the masked values
         self.data_m = self.data[np.where(self.mask==255)]
 
-        data_features = MatFeatures('data', self.data, self.mask)
-
         # Make sure the moving average image has been initialized
         if not self._initialized:
-            self.moving_average = self.data.copy()
-            self.diff = self.data.copy()
-            self.diff2 = self.data.copy()
-            self.long_moving_average = self.data.copy()
-            self.prev_event_avg = self.data.copy()
+            self.diff_exhale = np.zeros_like(self.data)
             self.diff_m = np.zeros_like(self.data_m)
-            self.diff_event = np.zeros_like(self.data)
-            self.diff_event_m = self.data_m.copy()
-            self.diff_inhale_mag_thresh = self.data.copy()
+            self.diff_moving = np.zeros_like(self.data)
             self._initialized = True
+            self.foreground_exhale_mask = np.zeros_like(self.mask)
+            self.foreground_moving_mask = np.zeros_like(self.mask)
+            self.background_exhale_mask = np.zeros_like(self.mask)
+        else:
 
-        prev_diff = self.diff.copy()
+            # Difference between current frame and the past 1 second of data (moving average)
+            #if self.subtractor is not None:
+            bg = self.subtractor_exhale.getBackgroundImage()
+            bg2 = self.subtractor_moving.getBackgroundImage()
+            #if bg is not None:
+            self.diff_exhale = self.data-bg
 
-        # Difference between current frame and the past 1 second of data (moving average)
-        self.diff = self.data-self.moving_average
+            self.diff_moving = self.data - bg2
+            #self.diff_moving[self.foreground_moving == 0] = 0
 
-        # 2nd derivative
-        self.diff2 = self.diff - prev_diff
+        foreground_diff = self.diff_exhale.copy()
+        foreground_diff[self.foreground_exhale_mask == 0] = 0
 
-        self.diff_long = self.data-self.long_moving_average
-        self.diff[self.mask==0] = 0
-        self.diff_m = self.diff[np.where(self.mask==255)]
-        #self.diff_small_m = self.diff[np.where(self.mag_mask==255)]
+        # Assume `fg_mask` is your MOG2 foreground mask combined with a thermal intensity threshold
+        contours, _ = cv2.findContours(scale_image(foreground_diff, 0, 4), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        self.hu_moments_log = np.zeros((7,1), dtype=np.float32)
+        #print(self.hu_moments_log)
+
+        if contours:
+            # Find the largest contour corresponding to the breath footprint
+            largest_contour = max(contours, key=cv2.contourArea)
+            
+            # Ensure the area is large enough to be a real exhale (filter out noise)
+            if cv2.contourArea(largest_contour)/self.mask_pixels > 0.01:
+                # Calculate image moments of the contour
+                moments = cv2.moments(largest_contour)
+                
+                # Calculate Hu Moments
+                self.hu_moments = cv2.HuMoments(moments)
+
+                self.hu_moments_log = -np.sign(self.hu_moments) * np.log10(np.abs(self.hu_moments) + 1e-10)
+                #print(self.hu_moments_log)
 
 
+        self.diff_exhale[self.mask==0] = 0
+        self.diff_m = self.diff_exhale[np.where(self.mask==255)]
+
+        #self.diff_moving_features = MatFeatures('diff', self.diff_moving, self.mask)
 
         # Increasing and decreasing mask
         self.increase_mask = np.zeros_like(self.mask)
-        #self.increase_mask[self.diff > 0.5] = 255
-        self.increase_mask[self.diff > 1.0] = 255
+        self.increase_mask[self.diff_moving > self.INCREASE_MASK_THRESH] = 255
         self.decrease_mask = np.zeros_like(self.mask)
-        #self.decrease_mask[self.diff < -0.25] = 255
-        self.decrease_mask[self.diff < -0.5] = 255
+        self.decrease_mask[self.diff_moving < -1*self.INCREASE_MASK_THRESH] = 255
 
-        increase_features = MatFeatures("increase", self.diff, self.increase_mask)
-        decrease_features = MatFeatures("decrease", self.diff, self.decrease_mask)
-        
-
-        increase_pix_d = cv2.countNonZero(self.increase_mask)/self.mask_pixels
-        decrease_pix_d = cv2.countNonZero(self.decrease_mask)/self.mask_pixels
-
-
-        '''if cv2.countNonZero(self.increase_mask) > 0:
-            median_increasing = np.median(self.diff[self.increase_mask > 0])
-        else:
-            median_increasing = 0
-
-        if cv2.countNonZero(self.decrease_mask) > 0:
-            median_decreasing = np.median(self.diff[self.decrease_mask > 0])
-        else:
-            median_decreasing = 0'''
-
-        decrease_signal =  abs(decrease_features.mean)*decrease_pix_d
-        increase_signal =  abs(increase_features.mean)*increase_pix_d
-        signal = {"decrease": decrease_signal, "increase": increase_signal}
-
-        diff_features = MatFeatures('diff', self.diff, self.mask)
-        diff2_features = MatFeatures('diff2', self.diff2, self.mask)
-
-        midrange_range_max = diff_features.midrange*diff_features.range*diff_features.max
-        midrange_range_min = diff_features.midrange*diff_features.range*diff_features.min
-
-        # Features for difference image (current - moving average with min removed and masked)
-        self.diff_event = self.data - self.prev_event_avg
-
-        self.segmented_thresholds = []
-
-        if self.state.exhaling:
-            for i in range(6):
-               
-                # Thresholds self.diff_event at progressively higher temperatures in half degree iterations
-                # 0.5, 1, 1.5, 2, 2.5, 3
-                t = self.thresh(self.diff_event, (i+1)/2.0, self.kernel)
-
-                n = cv2.countNonZero(t)
-
-                # If we have no white pixels, don't add this threshold image
-                if n == 0:
-                    break
-                
-                else:
-                    parent = None
-                    if len(self.segmented_thresholds) > 0:
-                        parent=self.segmented_thresholds[-1]
-                    self.segmented_thresholds.append(SegmentedThreshold(t, parent))           
-
-        # This is the valid data within the mask
-        self.diff_event_m = self.diff_event[self.mask==255]
         
         # Zero out data that didn't increase above 1 C
         self.increase_mask_e = np.zeros_like(self.mask)
-        self.increase_mask_e[self.diff_event > 1.0] = 255
+        self.increase_mask_e[self.diff_exhale > 1.0] = 255
         self.decrease_mask_e = np.zeros_like(self.mask)
-        self.decrease_mask_e[self.diff_event < -0.5] = 255
-        self.diff_inhale_thresh_m = self.diff_event[self.increase_mask_e > 1.0]
+        self.decrease_mask_e[self.diff_exhale < 0] = 255
 
-        increase_exhale_features = MatFeatures("increase_exhale", self.diff_event, self.increase_mask_e)
-        increase_exhale_features.non_zero = increase_exhale_features.non_zero/self.valid_pixels
-        decrease_exhale_features = MatFeatures("decrease_exhale", self.diff_event, self.decrease_mask_e)
+        self.increasing_exhale_area = cv2.countNonZero(self.increase_mask_e)/self.mask_pixels
+        #self.decreasing_event_area = cv2.countNonZero(self.decrease_mask_e)/self.mask_pixels
 
-        self.diff_inhale_mag_thresh = self.diff_event.copy()
-        self.diff_inhale_mag_thresh[self.increase_mask_e < 1.0] = 0
-        self.diff_inhale_mag_thresh[self.mag_mask == 0] = 0
 
-        # Calculate magnitude, angle
-        gx = cv2.Sobel(self.diff_event, cv2.CV_64F, 1, 0, ksize=3)
-        gy = cv2.Sobel(self.diff_event, cv2.CV_64F, 0, 1, ksize=3)
+        increasing_area = cv2.countNonZero(self.increase_mask)/self.mask_pixels
+        decreasing_area = cv2.countNonZero(self.decrease_mask)/self.mask_pixels
+        self.increase_decrease = increasing_area - decreasing_area
 
-        # mag contains strength, angle contains the direction
-        self.mag, self.angle = cv2.cartToPolar(gx, gy, angleInDegrees=True)
+        #self.increase_decrease_e = self.increasing_event_area - self.decreasing_event_area
+        #increase_features = MatFeatures("increase", self.diff_moving, self.increase_mask)
 
-        self.diff_features_exhale = MatFeatures('diff_event', self.diff_event, self.mask)
-        diff_features_exhale_mag = MatFeatures('mag', self.mag, self.mag_mask)
-        diff_features_exhale_angle = MatFeatures('angle', self.angle, self.mag_mask)
-        self.live_density_ratio = 0
+        self.diff_exhale_features = MatFeatures("diff exhale", self.diff_exhale, self.mask)
+
 
         # Make sure it's not too soon after start (requires 3 second warmup) and not too soon after the end of the last event
         if self.warmup_elapsed and self.state.can_switch(timestamp):
-
+            midrange = (np.max(self.diff_moving) + np.min(self.diff_moving)) / 2.0
             if not self.state.exhaling:
-                #if len(self.thresh_images) >= 2:
-                #    self.start_exhale(timestamp)
-                increasing_area = increase_features.non_zero/diff_features.non_zero
-                if diff_features.midrange > 0.25 and diff_features.max > 0.5 and increasing_area > 0.0:
+
+                increasing_area = cv2.countNonZero(self.foreground_moving_increasing_mask)/self.mask_pixels
+                max_moving = np.max(self.diff_moving)
+                
+                if midrange > 0.25 and max_moving > 0.5 and increasing_area > 0.0: #midrange was 0.25
+                #if self.diff_exhale_foreground_features.mean > 0.5 and self.diff_exhale_foreground_features.std*3 > self.diff_exhale_foreground_features.mean * 0.125 and self.diff_exhale_foreground_features.non_zero/self.mask_pixels > 0.01:
+                #if self.diff_exhale_foreground_features.median > 1.0 and self.diff_exhale_foreground_features.median > self.prev_median:
+                #if self.diff_exhale_foreground_features.median > 0.5 and self.diff_exhale_foreground_features.median > self.prev_median:# and self.diff_exhale_foreground_features.max > 1.0 and self.diff_exhale_foreground_features.max > self.prev_max:
                     self.start_exhale(timestamp)
 
             else:
-                #if len(self.thresh_images) < self.max_thresh_index - 2:
+                #if self.classified:
+                # TODO: bring this back maybe
+                '''if self.state.exhale_type == ExhaleType.WAFT and self.increase_decrease < -0.25:
+                    print("ENDED WAFT BY DECREASED AREA")
+                    self.end_exhale(timestamp)
+                elif self.increase_decrease < -0.033:
+                    print("ENDED BY DECREASED AREA")
+                    self.end_exhale(timestamp)
+                #elif self.diff_exhale_foreground_features.median < 1.0:
+                #    print("ENDED BY LOW MEDIAN")
                 #    self.end_exhale(timestamp)
-                if self.classified:
-                    decreasing_area = decrease_features.non_zero/diff_features.non_zero
-                    if self.state.exhale_type == ExhaleType.WAFT and decreasing_area > 0.5:
-                        print("ENDED WAFT BY DECREASED AREA")
-                        self.end_exhale(timestamp)
-                    #diff_features.decreasing_area
-                    elif self.state.exhale_type == ExhaleType.NONE and decreasing_area > 0.1:
-                        print("ENDED NONE BY DECREASED AREA")
-                        self.end_exhale(timestamp)
-                    elif self.state.exhale_type == ExhaleType.GALE and decreasing_area > 0.05:#and diff_features_exhale.increasing_area < 0.01:
-                        print("ENDED GALE BY DECREASED AREA")
-                        self.end_exhale(timestamp)
-                    elif increase_exhale_features.non_zero < self.max_increase_e*0.25:
-                        print("ENDED BY DECREASE IN INCREASING PIXELS")
-                        self.end_exhale(timestamp)
-                    #if diff_features.decreasing_area > threshval:
-                    #    print("ENDED BY DECREASING AREA")
-                    #    self.end_exhale(timestamp)
-                    elif self.state.is_exhale_timeout(timestamp):
-                        print("ENDED BY TIMEOUT")
-                        self.end_exhale(timestamp)
+                elif self.diff_exhale_foreground_features.median - self.prev_median < -0.5:
+                    print("ENDED BY DECREASE IN MEDIAN")
+                    self.end_exhale(timestamp)'''
+                if midrange < -0.25:
+                    print("ENDED BY MIDRANGE")
+                    self.end_exhale(timestamp)
+                elif self.increasing_exhale_area < self.max_increase_e*0.25:
+                    print("ENDED BY DECREASE IN INCREASING PIXELS")
+                    self.end_exhale(timestamp)
+        
 
-        # Calculate the moving average with a small weight
-        self.moving_average = cv2.accumulateWeighted(
-                                    self.data, 
-                                    self.moving_average, 
-                                    self.alpha)
-        self.long_moving_average = cv2.accumulateWeighted(
-            self.data,
-            self.long_moving_average,
-            self.long_alpha)
+        # Apply the subtractor to update overall background subtraction
+        # Separate into a foreground and background mask
+        # Change the learning rate based on whether we are inhaling or exhaling. When exhaling, we don't want the subtractor to learn new frames
+        learning_rate = -1
+        if self.state.exhaling: 
+            learning_rate = 0
+        self.foreground_exhale_mask = self.subtractor_exhale.apply(self.data, learningRate = learning_rate)
 
-        #self.features = data_features.get_dictionary() | diff_features.get_dictionary() | diff_features_exhale.get_dictionary() | diff_features_exhale_mag.get_dictionary() | diff_features_exhale_angle.get_dictionary() | increase_features.get_dictionary() | decrease_features.get_dictionary()
-        self.features = data_features.get_dictionary() | diff_features.get_dictionary() | self.diff_features_exhale.get_dictionary() | diff_features_exhale_mag.get_dictionary() | diff_features_exhale_angle.get_dictionary() | increase_exhale_features.get_dictionary() | decrease_exhale_features.get_dictionary() | signal | diff2_features.get_dictionary() | decrease_features.get_dictionary()
+        # Make sure we're not including negative diff values in our foreground
+        self.foreground_exhale_mask[self.diff_exhale < 0] = 0
+
+
+        self.background_exhale_mask = cv2.bitwise_not(self.foreground_exhale_mask)
+        self.background_exhale_mask = cv2.bitwise_and(self.background_exhale_mask, self.background_exhale_mask, mask=self.mask)
+        self.background_exhale_mask[self.diff_exhale < 0] = 0
+
+        # The moving foreground doesn't turn off the learning rate on exhales
+        self.foreground_moving_mask = self.subtractor_moving.apply(self.data)
+
+
+        # Foreground increasing mask
+        self.foreground_moving_increasing_mask = np.zeros_like(self.mask)
+        self.foreground_moving_increasing_mask[(self.diff_moving > 0) & (self.foreground_moving_mask> 0)] = 255
+
+        #self.diff_moving_increasing = self.diff_exhale.copy()
+        #self.diff_moving_increasing[self.foreground_moving_increasing_mask == 0] = 0
+
+
+        if self.diff_exhale_foreground_features is not None:
+            self.prev_median = self.diff_exhale_foreground_features.median
+            self.prev_max = self.diff_exhale_foreground_features.max
+            self.prev_area = self.diff_exhale_foreground_features.non_zero/self.mask_pixels
+        self.diff_exhale_foreground_features = MatFeatures('diff_foreground_e', self.diff_exhale, self.foreground_exhale_mask)#self.foreground_moving_increasing_mask)#self.foreground_moving_increasing_mask)
+        self.diff_exhale_background_features = MatFeatures('diff_backgorund_e', self.diff_exhale, self.background_exhale_mask)
+        
+        '''self.current_median = self.diff_exhale_foreground_features.median
+        next = predict_future_temp(self.current_median, 1, k_cooling=0.1)
+        self.predictions.append(next)
+        if len(self.predictions) > 27:
+            self.predictions.pop(0)
+        self.future_median = self.predictions[0]'''
+        
+
+        
+        #self.diff_moving_foreground_features = MatFeatures('diff_foreground', self.diff_moving, self.foreground_moving_increasing_mask)
+
+
+        '''self.foreground_increasing = np.zeros_like(self.foreground)
+        self.foreground_increasing[(self.diff > 0) & (self.foreground > 0)] = 255
+        self.foreground_decreasing = np.zeros_like(self.foreground)
+        self.foreground_decreasing[(self.diff < 0) & (self.foreground > 0)] = 255
+        self.background = cv2.bitwise_not(self.foreground)
+        self.background = cv2.bitwise_and(self.background, self.background, mask=self.mask)'''
+        
 
         # End early if we're still in the warmup period
         if not self.warmup_elapsed:
             return
 
+
+        # If we're exhaling and it's been less than 14 frames (approximately 0.5 seconds), let's classify the exhale
         if self.state.exhaling:
-            self.max_increase_e = max(self.max_increase_e, increase_exhale_features.non_zero)
 
-        # If we're exhaling, let's classify the exhale
-        if self.state.exhaling and self.classify:
+            self.max_increase_e = max(self.max_increase_e, self.increasing_exhale_area)
+            # Get the upper bound from the mean and standard deviation of the foreground
 
-            if not self.classified:
-                #print(self.diff_features_exhale.max - self.diff_features_exhale.upper)
-                #if self.can_classify():
-                if self.is_nose():
-                    print("NOSE DETECTED")
-                    #self.classified = True
 
-                elif self.is_waft():
-                    #print("IT'S A WAFT")
-                    self.change_exhale_type(ExhaleType.WAFT)
-                    self.classified = True
-                    #self.possible_gesture = ExhaleType.WAFT
+            self.max_area = max(self.max_area, self.diff_exhale_foreground_features.non_zero/self.mask_pixels)
 
-                elif self.is_gale_by_layers():
-                    #print("IT'S A GALE")
-                    #self.change_exhale_type(ExhaleType.GALE)
-                    #self.classified = True
-                    self.possible_gesture = ExhaleType.GALE
+            self.max_upper = max(self.max_upper, self.diff_exhale_foreground_features.mean + self.diff_exhale_foreground_features.std*3)
+            self.max_max = max(self.max_max, self.diff_exhale_foreground_features.max)
+            self.max_std = max(self.max_std, self.diff_exhale_foreground_features.std)
+            self.max_iqr = max(self.max_iqr, self.diff_exhale_foreground_features.iqr)
 
-                if not self.classified and self.possible_gesture == ExhaleType.GALE and self.count >= 5:
-                    self.change_exhale_type(ExhaleType.GALE)
-                    self.classified = True
+            #if not self.classified:
+            #if self.is_nose():
+            #    print("NOSE DETECTED")
 
-            # Allow up to 14 frames to classify
-            if self.count < 14 and not self.classified:
-                self.count += 1
+            if self.state.exhale_type != ExhaleType.WAFT and self.is_waft():
+                self.change_exhale_type(ExhaleType.WAFT)
+                #self.classified = True
+            #elif self.is_gale(upper, area) and self.state.exhale_type != ExhaleType.GALE:
+            elif self.state.exhale_type != ExhaleType.GALE and self.is_gale():
+                self.change_exhale_type(ExhaleType.GALE)
+                #self.classified = True
+            #elif self.state.exhale_type == ExhaleType.GALE and not self.is_gale():
+            #    self.change_exhale_type(ExhaleType.NONE)
 
-            # Must classify by the 14th frame
-            elif self.count >= 14:
-                
-                if not self.classified:
-                    self.classified = True
-                self.count = 0
+            #elif self.state.exhale_type == ExhaleType.WAFT and not self.is_waft():
+            #    self.change_exhale_type(ExhaleType.NONE)
 
-    def is_nose(self):
+        
+        if self.state.exhaling:
+            self.count += 1
+
+        self.prev_timestamp = timestamp
+
+
+        if self.state.exhaling:# and self.state.exhale_type == ExhaleType.GALE:
+            
+            std = np.std(self.diff_exhale[self.decrease_mask_e > 0])
+            self.speed = std
+            #std_limit = 0.3
+            # Limit the std value from 0-0.3
+            #self.speed = min(std_limit, max(0, std))*(1/std_limit)
+
+        else:
+            self.speed = 0
+            
+
+    '''def is_nose(self):
         """ Nose exhales have 2 distinct areas usually. The centroids of these 2 areas are to the left and right of center, and below the vertical center of the image.
         They should also be somewhat similar in size. """
 
@@ -754,123 +727,220 @@ class TTMI:
                     if abs(right_center[1] - left_center[1]) < 15:
                         return True
                     
-        return False
+        return False'''
 
-    def is_waft(self):
+
+    def is_waft(self):#, upper, area):
         """ 
-        Waft exhales flood the sensor with a wide area heat. Look for layers starting at the base that have a wide swath of area.
+        Waft exhales flood the sensor with a wide area heat. 
+        Threshold at a specific temperature and get the area of the pixels above this threshold. 
 
-        Parameters that could be tuned for calibration: the flooding percentage (>50% default), and how many layers to require (3 default). 
+        Parameters that could be tuned for calibration: the flooding percentage (>50% default), and thresholding temp (1.5C default). 
         """
-        waft_layers = 0
-
-        # A waft is essentially a flooding of the medium. We want to check for significant heat areas in the layers
-        for i in self.segmented_thresholds:
-
-            # Wafts tend to flood the sensor from the bottom up
-            if self._layer_flooding(i):
-                waft_layers += 1
-            else:
-                return False
-
-            # If we get to the point of 3 layers that have over 50% area heat, that's pretty clearly a waft
-            if waft_layers >= 3:
-                return True
-
-        return False
-
-    def _layer_flooding(self, layer):
-         """ A layer floods the sensor if it takes over 50% of the area of the sensor.""" 
-         return layer.non_zeros/self.mask_pixels > 0.5
-
-    def is_gale_by_stats(self):
-        print(self.diff_features_exhale.max - self.diff_features_exhale.upper)
-        return self.diff_features_exhale.max - self.diff_features_exhale.upper > 1.0
-
-    def is_gale_by_layers(self):
-        """ Gale exhales may look different depending on the exhale speed (gales can be quite variable). 
-        However, in general, gales are more of a pinpoint rise in temperature."""
-        gale_layers = 0
-
-        # We can knock out non-candidates pretty immediately using statistics
-        # For gales, the max value is generally much higher than the IQR upper bound.
-        if self.diff_features_exhale.max - self.diff_features_exhale.upper < 0.5:
+        '''if self.count > 5:
             return False
         
-        if len(self.segmented_thresholds) == 0:
+        area = self.diff_exhale_foreground_features.non_zero/self.mask_pixels
+
+        # Wafts are always at least 50% of the area (more like 100% usually)
+        if area < 0.5:
+            return False
+
+        # The IQR upper value of the data is really high if the sensor is flooded by a waft. All waft frames should have a higher upper than max. Gales are the opposite.
+        if self.diff_exhale_foreground_features.max > self.diff_exhale_features.upper:
+            return False
+
+        # Wafts require a high temperature. Let's say 3 degrees C
+        if self.diff_exhale_foreground_features.max < 2.5:
+            return False
+
+        # If we get here, it's probably a waft
+        return True'''
+
+
+        #if self.count > 7: return False
+        midrange = (np.max(self.diff_moving) + np.min(self.diff_moving)) / 2.0
+        if midrange < 1:
+            return False
+        #iqrmd = self.diff_exhale_features.iqr_max_diff
+        area = self.diff_exhale_foreground_features.non_zero/self.mask_pixels
+        print(f"area %f" % area)
+        #print(f"iqrmd %f" % iqrmd)
+        if self.max_area < 0.05:
+            print('waft - need more area')
             return False
 
 
-        for tidx, threshold in reversed(list(enumerate(self.segmented_thresholds))):
-            
-            if threshold.parent == None:
-                break
-            # For each area, get the lineage. How deep is the lineage?
-            for i in range(1, threshold.num_labels):
-                gale_layers = 0
-                # Get the parents of this hot spot
-                lineage = threshold.get_label_lineage(i)
+        # We should not trigger at all if its less than 0
+        if self.diff_exhale_features.iqr_max_diff < 0:
+            print('waft - low iqr max diff', self.diff_exhale_features.iqr_max_diff)
+            return False
 
-                # We want to have at least 3 layers to process
-                if len(lineage) < 3:
-                    continue
+        # If not that, we keep looking at other features that may indicate a waft
 
-                for j in range(1, len(lineage)):
-                    threshold_p = self.segmented_thresholds[tidx-j]
-                    centroid = threshold.centroids[i]
-                    centroid_p = threshold_p.centroids[lineage[j]]
-                    area = threshold.stats[i, cv2.CC_STAT_AREA]
-                    area_p = threshold_p.stats[lineage[j], cv2.CC_STAT_AREA]
-                    if area/self.mask_pixels < 0.1 and area_p/self.mask_pixels < 0.5:
-                        if math.dist(centroid, centroid_p) < 20:
-                            gale_layers += 1
-                            if gale_layers >= 2:
-                                return True
+        #if self.diff_foreground_features_exhale.max < 2.25:
+        if self.diff_exhale_foreground_features.max < 2.25:
+            print('waft - low max', self.diff_exhale_foreground_features.max)
+            return False
+
+        # A small foreground area is an automatic disqualifier for a waft. Must take up at least 33% of the frame.
+        #if self.max_area < 0.33:
+        if self.max_area < 0.33: # was 0.33
+            print('waft - low area', self.max_area)
+            return False
+
+        # Enforce a minimum max temperature for 
+        #if self.diff_foreground_features_exhale.median < 1.5:#2.25:
+        #    return False
+
+        # A high IQR max diff definitely makes this a waft
+        #if self.diff_exhale_features.iqr_max_diff > 1:
+        #    print('waft - is waft by iqr max diff', self.diff_exhale_features.iqr_max_diff)
+        #    return True
+
+        # A valid waft will have an upper value of greater than 2 at least
+        if self.max_upper > 3:
+            print('waft - is waft by upper', self.max_upper)
+            return True
+
+        # If we get here, we definitely have a high area spread and a high temperature. This could either be a waft of a calm mouth exhale.
+        # Calm mouth exhales don't reach as high of temperatures as waft. None of the foreground upper measurements for calm mouth or nose reach greater than 3 degrees C.
+        # Therefore, if our upper is greater than 3, it is a waft.
+        #if self.max_upper > 3:
+        #    return True
+
+        # Sometimes the spread is higher but the temperature doesn't quite reach the 3 degree threshold. Therefore, return true if the temp is above 2.5 and the area is more
+        # than half of the area. 
+        #if self.max_upper > 2.5 and self.max_area > 0.5:
+        #    print('waft - is waft by max upper and max area', self.max_upper, self.max_area)
+        #    return True
+
         return False
 
 
-    def can_classify(self):
+    def is_gale(self):#, upper, area):
+        """ Gale exhales may look different depending on the exhale speed (gales can be quite variable). 
+        However, in general, gales are more of a pinpoint rise in temperature."""
+        '''if self.count > 5:
+            return False
+        
+        area = self.diff_exhale_foreground_features.non_zero/self.mask_pixels
 
-        if self.count < 3:
-            print("not enough frames...")
+        # Gale area generally shouldn't exceed half of the area
+        if area > 0.5 or area < 0.01:
             return False
 
-        # We need at least 2 heat layers to classify. Anything less can't be classified as a gesture
-        layers = len(self.segmented_thresholds)
-        if layers < 2:
-            print("not enough heat layers...")
+        if self.diff_exhale_foreground_features.max < 2:
             return False
 
-        # We are looking for hot spots in the top layer. Let's ignore anything with more than 2 areas
-        # Get the highest layer
-        st = self.segmented_thresholds[-1]
-        if st.num_labels > 2:
-            print("too many hot spots")
+        print(self.diff_exhale_foreground_features.max - self.diff_exhale_features.upper)
+
+        if self.diff_exhale_foreground_features.max - self.diff_exhale_features.upper > 0.75:
+            return True
+
+        return False'''
+        # Limit to 5 frames for identification
+        #if self.count > 5: return False
+        midrange = (np.max(self.diff_moving) + np.min(self.diff_moving)) / 2.0
+
+        if midrange < 0.5:
             return False
-        # If we get here, assume we can try to classify the exhale
-        return True
+
+        #print(self.diff_exhale_foreground_features.iqr_max_diff)
+        #area = self.diff_exhale_foreground_features.non_zero/self.mask_pixels
+
+        if self.max_area < 0.001: # Was .01
+        #if area < 0.01:
+            print('gale - need more area', self.max_area)
+            return False
+
+        #if self.diff_exhale_foreground_features.upper > 4:
+        #    print('gale - upper too high', self.diff_exhale_foreground_features.upper)
+        #    return False
+
+
+        #elif self.diff_moving_features.iqr_max_diff > 0:
+        if self.diff_exhale_features.iqr_max_diff > 0:
+            print('is not gale by max diff', self.diff_exhale_features.iqr_max_diff )
+            return False
+
+        #if self.diff_exhale_foreground_features.max < 2:#.5:
+        #    print('is not gale by low max', self.diff_exhale_foreground_features.max)
+        #    return False
+
+        #if self.max_std < 0.1:
+        #    print('is not gale by low std', self.max_std)
+        #    return False
+
+        #if self.max_iqr < 0.1:
+        #    print('is not gale by low iqr', self.max_iqr)
+        #    return False
+
+        # A valid gale will have an upper value of greater than 2 at least. Disqualify anything that doesn't reach this threshold
+        if self.max_upper < 1: # was 1.5 
+            print('is not gale by low max upper', self.max_upper)
+            return False
+
+        # Area is pretty small for a gale. 
+        #if self.max_area > 0.5:
+        if self.max_area > 0.5:
+            print('is not gale by max area', self.max_area)#self.max_area)
+            return False
+
+        # An extreme negative iqr max diff is definitely a gale. However, not all gales will cause this extreme of a spike, so there needs to be a backup measure. 
+        if self.diff_exhale_features.iqr_max_diff < -1.5:
+        #if self.diff_exhale_features.iqr_max_diff < -1.25:
+            print('is gale by max diff', self.diff_exhale_features.iqr_max_diff )
+            return True
+
+        #if self.diff_moving_features.iqr_max_diff < -0.5: # Was 1
+        #if self.diff_exhale_features.iqr_max_diff < -1:
+        #    print("is gale by max diff and not being disqualified", self.diff_moving_features.iqr_max_diff )
+        #    return True
+        #else:
+        #    print('is not gale by max area', self.max_area)
+
+        #if self.diff_exhale_features.iqr_max_diff < -0.75:
+        #    print('is gale by max diff', self.diff_exhale_features.iqr_max_diff )
+        #    return True
+        #else:
+        #    print('is not gale by max diff', self.diff_exhale_features.iqr_max_diff )
+        return False
 
     def start_exhale(self, timestamp):
-        self.prev_event_avg = self.moving_average.copy()
         self.state.start_exhale(timestamp)
         self._notify("exhale_start")
         self.max_increase_e = 0
-        self.live_density_ratio = 0
         self.count = 0
+        self.upper = 0
+        self.mean = 0
+        self.max_upper = 0
+        self.max_area = 0
+        self.max_std = 0
+        self.max_iqr = 0
+        self.max_max = 0
+        self.max = 0
+
 
     def end_exhale(self, timestamp):
         self.state.end_exhale(timestamp)
         self._notify("exhale_end", self.state.exhale_type)#, self.state.direction)
-        self.classified = False
-        self.gesture_detected = False
-        self.max_thresh_index = 0
+        self.gale_count = 0
+        self.max_increase_e = 0
+        self.count = 0
+        self.upper = 0
+        self.mean = 0
+        self.max_upper = 0
         self.max_area = 0
-        self.possible_gesture = ExhaleType.NONE
+        self.max_std = 0
+        self.max_iqr = 0
+        self.max_max = 0
+        self.max = 0
+
         
     def change_exhale_type(self,exhale_type):
         old_type = self.state.exhale_type
         self.state.set_exhale_type(exhale_type)
-        #self.EXHALE_END_THRESHOLD = self.THRESHOLDS[exhale_type]
         self._notify("exhale_type", old_type, exhale_type)
 
 def parse_args():
@@ -1019,3 +1089,87 @@ def get_mpl_colormap(cmap_name):
     # Generate 256 colors, convert RGBA to BGR, and reshape for OpenCV
     lut = sm.to_rgba(np.linspace(0, 1, 256), bytes=True)[:, 2::-1]
     return lut.reshape(256, 1, 3)
+
+def predict_future_temp(temp_diff, dt_seconds, k_cooling=0.1):
+    decay_factor = np.exp(-k_cooling * dt_seconds)
+    return temp_diff * decay_factor
+
+def predict_future_thermal_frame(initial_frame, ambient_temp, dt_seconds, k_cooling=0.1, alpha_diffusion=0.15):
+    """
+    Predicts the thermal frame after heat loss over `dt_seconds`.
+    
+    initial_frame: 2D numpy array (float32) of temperatures in °C or raw units
+    ambient_temp: Float representing ambient room/baseline temperature
+    dt_seconds: Time elapsed since heat source removal (seconds)
+    k_cooling: Newton's cooling rate constant (1/s) - higher means faster ambient loss
+    alpha_diffusion: Thermal diffusion coefficient - controls lateral blurring/spreading
+    """
+    # Ensure float32 for high precision
+    temp_diff = (initial_frame.astype(np.float32) - ambient_temp)
+    
+    # 1. Apply Newton's Law of Cooling (Exponential Ambient Decay)
+    decay_factor = np.exp(-k_cooling * dt_seconds)
+    cooled_frame = ambient_temp + (temp_diff * decay_factor)
+    
+    # 2. Apply 2D Thermal Diffusion (Heat spreading to neighboring pixels)
+    if alpha_diffusion > 0 and dt_seconds > 0:
+        # Calculate Gaussian sigma based on physics: sigma = sqrt(2 * alpha * dt)
+        sigma = np.sqrt(2.0 * alpha_diffusion * dt_seconds)
+        
+        # Kernel size must be odd and at least ~6*sigma to capture the full distribution
+        kernel_size = int(2 * np.ceil(3 * sigma) + 1)
+        if kernel_size > 1:
+            cooled_frame = cv2.GaussianBlur(cooled_frame, (kernel_size, kernel_size), sigma)
+
+    return cooled_frame
+
+class CoolingPixelDetector:
+    def __init__(self, fps=27.0, k_cooling=0.8, temp_noise_floor=1.0):
+        """
+        fps: Camera frame rate
+        k_cooling: Newton's cooling constant (1/s) for your physical medium
+        temp_noise_floor: Degrees above ambient to ignore idle noise
+        """
+        self.dt = 1.0 / fps
+        self.k = k_cooling
+        self.noise_floor = temp_noise_floor
+        self.prev_frame = None
+
+    def get_cooling_mask(self, current_frame, ambient_temp=0.0, mask=None):
+        """
+        Returns a binary mask (uint8: 0 or 255) where 255 indicates pixels 
+        that are cooling down at a rate consistent with heat source removal.
+        """
+        current_frame = current_frame.astype(np.float32)
+
+        if self.prev_frame is None:
+            self.prev_frame = current_frame.copy()
+            return np.zeros(current_frame.shape, dtype=np.uint8)
+
+        # 1. Calculate observed rate of change per pixel (°C/sec)
+        dT_dt_observed = (current_frame - self.prev_frame) / self.dt
+
+        # 2. Calculate expected Newton cooling rate (°C/sec)
+        # Newton's law: dT/dt = -k * (T - T_ambient)
+        temp_above_ambient = np.maximum(0.0, current_frame - ambient_temp)
+        dT_dt_expected = -self.k * temp_above_ambient
+
+        # 3. Threshold conditions:
+        # Condition A: Observed drop is less than or equal to expected cooling rate (accounting for small noise offset)
+        is_cooling_at_expected_rate = dT_dt_observed <= (dT_dt_expected + 0.1)
+
+        # Condition B: Pixel must be measurably warmer than ambient baseline
+        is_above_noise_floor = temp_above_ambient > self.noise_floor
+
+        # Combined Boolean Mask
+        unheated_cooling_pixels = is_cooling_at_expected_rate & is_above_noise_floor
+
+        # Restrict to ROI mask if provided
+        if mask is not None:
+            unheated_cooling_pixels &= (mask > 0)
+
+        # Update frame buffer for next iteration
+        self.prev_frame = current_frame.copy()
+
+        # Convert boolean mask to 8-bit OpenCV mask (0 or 255)
+        return (unheated_cooling_pixels * 255).astype(np.uint8)

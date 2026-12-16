@@ -7,7 +7,7 @@ t = np.linspace(0, 30, 1000, endpoint=False)
 
 # Generate waves
 #triangle = signal.sawtooth(2 * np.pi * 5 * t, 0.5)
-sine = 0.75*np.sin(0.25 * np.pi * t) + 0.25# 1.0 amplitude
+sine = 0.75*np.sin(0.25 * np.pi * t)# + 0.25# 1.0 amplitude
 
 start_times = []
 starts = []
@@ -49,7 +49,7 @@ combined = sine#triangle + sine
 
 fig, ax = plt.subplots(layout='constrained', figsize=(10, 5))
 
-ax.axhline(y=0.5, color='blue', linestyle='--', label='start threshold')
+ax.axhline(y=0.25, color='blue', linestyle='--', label='start threshold')
 ax.axhline(y=0, color='black')
 ax.axhline(y=-0.25, color='green', linestyle='--', label='end threshold')
 
@@ -68,7 +68,7 @@ ax.set_title("Simulated Exhale Detection")
 plt.grid(True)
 ax.set_xlabel('Time [s]')
 ax.set_ylabel('Temperature [°C]')
-ax.set_ylim(-0.75, 1.25)
+ax.set_ylim(-1, 1)
 ax.legend(loc='upper center', ncols=6)
 fig.tight_layout()
 plt.show()

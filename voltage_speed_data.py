@@ -41,7 +41,7 @@ y_pred = slope * x + intercept
 plt.plot(x, y_pred, color='red', label=f'y = {slope:.2f}x + {intercept:.2f}')
 
 # 2. Create the line plot
-plt.plot(x, y, marker='o', color='blue', linestyle='-')
+plt.plot(x, y, marker='o', color='blue', linestyle=' ')
 
 # 3. Add labels and a title
 plt.title("Voltage vs. Wind Speed")

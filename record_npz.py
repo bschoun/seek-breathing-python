@@ -14,7 +14,7 @@ width = 320
 height = 240
 recording_seconds = 120
 countdown_seconds = 5
-inhale_exhale_duration = 5
+inhale_exhale_duration = 2
 
 # Start with inhaling
 exhale = False

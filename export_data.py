@@ -83,6 +83,8 @@ IMAGE_SIZE = (320, 240)
 mask = cv2.imread("mask.jpg", 0)
 _ret, mask = cv2.threshold(mask, 127, 255, cv2.THRESH_BINARY)
 
+
+
 for f in files:
 
     # Load the data
